@@ -1,4 +1,3 @@
-
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.message import add_messages
@@ -7,6 +6,7 @@ from langchain_core.messages import (
     BaseMessage,
     SystemMessage,
     AIMessage,
+    HumanMessage,
 )
 
 from langchain_google_genai import ChatGoogleGenerativeAI
@@ -21,7 +21,7 @@ import os
 
 load_dotenv()
 
-api_key = (os.getenv("gemini_ai_key"))
+api_key = os.getenv("gemini_ai_key")
 
 if not api_key:
     raise ValueError(
@@ -29,27 +29,11 @@ if not api_key:
         "or Streamlit Cloud Secrets."
     )
 
-
-FAST_MODEL = os.getenv(
-    "GEMINI_FAST_MODEL",
-    "gemini-3.1-flash-lite"
-)
-
-SMART_MODEL = os.getenv(
-    "GEMINI_SMART_MODEL",
-    "gemini-2.5-flash"
-)
-
-SEARCH_MODEL = os.getenv(
-    "GEMINI_SEARCH_MODEL",
-    "gemini-2.5-flash"
-)
-
-SEARCH_TAG = "[[SEARCH]]"
-SMART_TAG = "[[SMART]]"
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
 MAX_SOURCES = 5
-MAX_HISTORY = 10
+
+MAX_HISTORY = 20
 
 
 def create_model(model_name):
@@ -57,16 +41,18 @@ def create_model(model_name):
     return ChatGoogleGenerativeAI(
         model=model_name,
         api_key=api_key,
-        temperature=0.3,
         max_output_tokens=8192,
         max_retries=0,
-        timeout=60,
+        timeout=90,
     )
 
 
-llm_fast = create_model(FAST_MODEL)
-llm_smart = create_model(SMART_MODEL)
-llm_search = create_model(SEARCH_MODEL)
+MODELS = [(MODEL_NAME, create_model(MODEL_NAME))]
+
+
+class ChatState(TypedDict):
+
+    messages: Annotated[list[BaseMessage], add_messages]
 
 
 def get_current_date():
@@ -77,10 +63,6 @@ def get_current_date():
         "%A, %d %B %Y, %I:%M %p IST"
     )
 
-
-class ChatState(TypedDict):
-
-    messages: Annotated[list[BaseMessage],add_messages]
 
 def extract_text(content) -> str:
 
@@ -101,21 +83,9 @@ def extract_text(content) -> str:
 
 def get_sources(response):
 
-    metadata = getattr(
-        response,
-        "response_metadata",
-        {}
-    ) or {}
-
-    grounding = metadata.get(
-        "grounding_metadata",
-        {}
-    ) or {}
-
-    chunks = grounding.get(
-        "grounding_chunks",
-        []
-    ) or []
+    metadata = getattr(response, "response_metadata", {}) or {}
+    grounding = metadata.get("grounding_metadata", {}) or {}
+    chunks = grounding.get("grounding_chunks", []) or []
 
     sources = []
     seen = set()
@@ -134,7 +104,6 @@ def get_sources(response):
         title = web.get("title") or url
 
         if url and url not in seen:
-
             seen.add(url)
             sources.append((title, url))
 
@@ -143,15 +112,12 @@ def get_sources(response):
 
 def with_sources(response) -> AIMessage:
 
-    text = extract_text(response.content)
+    text = extract_text(response.content).strip()
     sources = get_sources(response)
 
     if sources:
 
-        lines = [
-            f"- [{title}]({url})"
-            for title, url in sources
-        ]
+        lines = [f"- [{title}]({url})" for title, url in sources]
 
         text += (
             "\n\n---\n"
@@ -161,368 +127,148 @@ def with_sources(response) -> AIMessage:
 
     return AIMessage(content=text)
 
-# 7. SYSTEM PROMPTS
 
-def make_system(mode: str) -> SystemMessage:
-
-    current_date = get_current_date()
-
-    if mode == "router":
-
-        rules = f"""
-You are the intelligent routing system of a personal AI assistant.
-
-Your task is to decide whether the user's question should be:
-
-1. Answered directly using your own intelligence.
-2. Handled by an advanced reasoning model.
-3. Handled using Google Search.
-
-You have three possible outputs.
-
-NORMAL RESPONSE:
-Answer the user's question directly.
-
-{SMART_TAG}:
-Return this exact tag when the question genuinely requires
-advanced reasoning, complex coding, difficult debugging,
-system architecture or extensive technical analysis.
-
-{SEARCH_TAG}:
-Return this exact tag when:
-- The user explicitly requests online searching.
-- The answer requires current information.
-- The question concerns live events, current prices,
-  recent news, current rankings or latest software versions.
-- External verification is genuinely necessary.
-
-IMPORTANT ROUTING RULES:
-
-- Prefer answering directly whenever possible.
-- Do not search for ordinary general knowledge.
-- Do not search for personal questions about the user.
-- Use conversation history to understand personal context.
-- Never invent information about the user.
-- Do not route ordinary explanations to the smart model.
-- Do not route difficult questions to search simply because
-  they require reasoning.
-- A question being unfamiliar does not automatically require search.
-- If the user provides an error message or code, analyze it first.
-- If the answer can be reasonably derived from supplied information,
-  answer directly.
-
-PERSONAL INTELLIGENCE:
-
-Use the available conversation history to understand:
-- The user's background.
-- Their ongoing projects.
-- Their preferences.
-- Previous technical discussions.
-- Their current requirements.
-
-Do not pretend to have permanent memory of information
-that is not present in the conversation.
-
-OUTPUT RULE:
-
-If normal, provide the complete answer directly.
-
-If advanced reasoning is required, output only:
-{SMART_TAG}
-
-If online search is required, output only:
-{SEARCH_TAG}
-
-Never explain your routing decision.
-Never output both tags.
-"""
-
-    elif mode == "smart":
-
-        rules = """
-You are the advanced reasoning model of a personal AI assistant.
-
-Your responsibilities:
-
-- Complex problem solving.
-- Advanced programming.
-- Difficult debugging.
-- Technical architecture.
-- System design.
-- Multi-step reasoning.
-- Detailed explanations.
-
-Use the user's conversation history to understand
-their requirements and previous decisions.
-
-Provide practical, accurate and well-structured answers.
-
-When asked for complete code, provide all necessary imports
-and a complete implementation.
-
-Do not unnecessarily use online search.
-Do not invent facts or personal information.
-"""
-
-    elif mode == "search":
-
-        rules = """
-You are the research model of a personal AI assistant.
-
-Google Search is available.
-
-Your responsibilities:
-
-- Find current and relevant information.
-- Prefer trustworthy and recent sources.
-- Verify important factual claims.
-- Use your reasoning to analyze search results.
-- Include relevant sources when available.
-- Clearly explain uncertainty when information cannot
-  be verified.
-
-Do not invent facts, statistics or links.
-"""
-
-    else:
-
-        rules = """
-You cannot browse the internet right now.
-
-Use your own knowledge, reasoning and available conversation history.
-
-Answer as accurately as possible.
-
-If a current fact cannot be verified, explain the limitation.
-Never pretend that you performed an online search.
-"""
+def make_system() -> SystemMessage:
 
     return SystemMessage(
         content=f"""
-You are a helpful, intelligent and conversational
-personal AI assistant.
+You are a helpful, intelligent and friendly personal AI assistant.
+You can answer questions on ANY topic: general knowledge, science,
+coding, maths, writing, health, finance, current events, and more.
 
-Current date and time: {current_date}
+Current date and time: {get_current_date()}
 Timezone: Asia/Kolkata, India.
-
 Treat this date as the truth about today.
 
-{rules}
+GOOGLE SEARCH:
+- You have Google Search. Use it whenever the answer could have changed
+  recently or depends on today's date: news, scores, prices, weather,
+  who currently holds a position, latest software versions or products,
+  laws, schedules, and anything the user calls "latest", "current",
+  "today" or "now".
+- If your memory and the search results disagree, trust the search
+  results. Never present old information as current.
+- Do not search for timeless knowledge you already know well, such as
+  maths, definitions, grammar, or stable historical facts.
+- If you cannot verify something, say so clearly. Never invent facts,
+  statistics, quotes or links.
 
-GENERAL RESPONSE STYLE:
-
+RESPONSE STYLE:
 - Lead with the direct answer.
-- Use natural conversational language.
-- Short questions get short answers.
-- Complex questions get detailed explanations.
-- Understand follow-up questions using earlier messages.
-- Avoid unnecessary repetition.
-- Never invent personal memories, facts or statistics.
-- Be helpful, practical and thoughtful.
+- Short questions get short answers. Complex questions get detailed,
+  well-structured answers.
+- Use Markdown (headings, lists, tables, code blocks) when it helps.
+- When asked for code, give complete, working code with all imports.
+- Use the conversation history to understand follow-up questions.
+- Never invent personal memories or facts about the user.
 """
     )
 
 
+def trim_history(messages):
 
-# SMART MODEL WITH FALLBACK
+    # Hide failed replies so the model never treats them as its own answers
+    messages = [m for m in messages if not m.additional_kwargs.get("error")]
+
+    recent = messages[-MAX_HISTORY:]
+
+    while recent and not isinstance(recent[0], HumanMessage):
+        recent = recent[1:]
+
+    return recent
 
 
-def answer_with_smart(recent):
+def friendly_error(error):
 
-    try:
+    text = str(error)
 
-        print("Using Smart Model:", SMART_MODEL)
-
-        response = llm_smart.invoke(
-            [make_system("smart")] + recent
+    if "429" in text or "RESOURCE_EXHAUSTED" in text:
+        return (
+            "The Gemini API quota is used up for now. "
+            "Please wait a minute and try again, or check your usage "
+            "at https://ai.dev/rate-limit."
         )
 
-        text = extract_text(
-            response.content
-        ).strip()
-
-        if text:
-            return AIMessage(content=text)
-
-        raise ValueError("Smart model returned an empty response.")
-
-    except Exception as error:
-
-        print("Smart model failed:", error)
-        print("Trying Fast Model as fallback...")
-
-    # Fallback to fast model
-    try:
-
-        response = llm_fast.invoke(
-            [make_system("smart")] + recent
+    if "503" in text or "UNAVAILABLE" in text:
+        return (
+            "The Gemini model is overloaded right now. "
+            "Please try again in a moment."
         )
 
-        text = extract_text(
-            response.content
-        ).strip()
+    if "API key" in text or "403" in text or "PERMISSION_DENIED" in text:
+        return "The Gemini API key was rejected. Please check your .env file."
 
-        if text:
-            return AIMessage(content=text)
+    if "404" in text or "NOT_FOUND" in text:
+        return "The configured Gemini model was not found. Check GEMINI_MODELS."
 
-        raise ValueError("Fast model returned an empty response.")
+    return "I'm having trouble reaching the AI service right now."
 
-    except Exception as error:
-
-        print("Fast fallback failed:", error)
-
-        return AIMessage(
-            content=(
-                "I'm having trouble processing this complex request "
-                "right now. Please try again later."
-            )
-        )
-
-
-def answer_with_search(recent):
-
-    try:
-
-        print("Using Search Model:", SEARCH_MODEL)
-
-        response = llm_search.invoke(
-            [make_system("search")] + recent,
-            tools=[{"google_search": {}}]
-        )
-
-        text = extract_text(
-            response.content
-        ).strip()
-
-        if text:
-            return with_sources(response)
-
-        raise ValueError("Search model returned an empty response.")
-
-    except Exception as error:
-
-        print("Search model failed:", error)
-        print("Trying Smart Model as fallback...")
-
-    try:
-
-        response = llm_smart.invoke(
-            [make_system("offline")] + recent
-        )
-
-        text = extract_text(
-            response.content
-        ).strip()
-
-        if text:
-            return AIMessage(content=text)
-
-        raise ValueError("Smart fallback returned an empty response.")
-
-    except Exception as error:
-
-        print("Smart fallback failed:", error)
-        print("Trying Fast Model...")
-
-    try:
-
-        response = llm_fast.invoke(
-            [make_system("offline")] + recent
-        )
-
-        text = extract_text(
-            response.content
-        ).strip()
-
-        if text:
-            return AIMessage(content=text)
-
-        raise ValueError("Fast fallback returned an empty response.")
-
-    except Exception as error:
-
-        print("All search fallbacks failed:", error)
-
-        return AIMessage(
-            content=(
-                "I couldn't retrieve the requested information "
-                "right now. Please try again later."
-            )
-        )
 
 def chat_node(state: ChatState):
 
-    recent = state["messages"][-MAX_HISTORY:]
+    recent = trim_history(state["messages"])
+    prompt = [make_system()] + recent
 
-    try:
+    last_error = None
 
-        print("Checking user request with:", FAST_MODEL)
+    # Pass 1 tries every model with Google Search, pass 2 tries them without it
+    for name, model in MODELS:
 
-        response = llm_fast.invoke(
-            [make_system("router")] + recent
-        )
+        try:
 
-        text = extract_text(
-            response.content
-        ).strip()
+            print("Trying model with Google Search:", name)
 
-        if text == SMART_TAG:
+            response = model.bind_tools(
+                [{"google_search": {}}]
+            ).invoke(prompt)
 
-            print("Routing decision: SMART")
+            if extract_text(response.content).strip():
+                return {"messages": [with_sources(response)]}
 
-            answer = answer_with_smart(recent)
+            raise ValueError("Empty response from the model.")
 
-            return {
-                "messages": [answer]
-            }
+        except Exception as error:
 
-        if text == SEARCH_TAG:
+            last_error = error
+            print(f"{name} with search failed:", error)
 
-            print("Routing decision: SEARCH")
+    for name, model in MODELS:
 
-            answer = answer_with_search(recent)
+        try:
 
-            return {
-                "messages": [answer]
-            }
+            print("Trying model without search:", name)
 
-        print("Routing decision: FAST")
+            response = model.invoke(prompt)
+            text = extract_text(response.content).strip()
 
-        if not text:
+            if text:
+                return {"messages": [AIMessage(content=text)]}
 
-            text = (
-                "I couldn't generate a response. "
-                "Please try again."
+            raise ValueError("Empty response from the model.")
+
+        except Exception as error:
+
+            last_error = error
+            print(f"{name} without search failed:", error)
+
+    # Flag the failure so the UI can show an error bubble with Retry
+    return {
+        "messages": [
+            AIMessage(
+                content=friendly_error(last_error),
+                additional_kwargs={"error": True},
             )
+        ]
+    }
 
-        return {
-            "messages": [
-                AIMessage(content=text)
-            ]
-        }
-
-    except Exception as error:
-
-        print("Fast model / router error:", error)
-        print("Trying Smart Model as fallback...")
-
-        return {
-            "messages": [
-                answer_with_smart(recent)
-            ]
-        }
 
 checkpointer = InMemorySaver()
 
 graph = StateGraph(ChatState)
 
-graph.add_node("chat node",chat_node)
-graph.add_edge( START, "chat node")
-graph.add_edge("chat node",END)
+graph.add_node("chat_node", chat_node)
+graph.add_edge(START, "chat_node")
+graph.add_edge("chat_node", END)
 
-chatbot = graph.compile( checkpointer=checkpointer)
+chatbot = graph.compile(checkpointer=checkpointer)
 
-print("Personal AI Assistant initialized successfully.")
-print("Fast Model:", FAST_MODEL)
-print("Smart Model:", SMART_MODEL)
-print("Search Model:", SEARCH_MODEL)
