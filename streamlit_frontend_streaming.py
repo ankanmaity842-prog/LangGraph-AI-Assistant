@@ -7,7 +7,7 @@ from langgraph_backend import chatbot, extract_text
 from langchain_core.messages import HumanMessage, AIMessageChunk
 
 st.set_page_config(page_title="LangAI Assistant", page_icon="✨", layout="wide")
-
+STREAM_DELAY = 0.05
 
 DEFAULTS = {
     "message_history": [],
