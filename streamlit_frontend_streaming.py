@@ -14,6 +14,7 @@ DEFAULTS = {
     "thread_id": lambda: str(uuid.uuid4()),
     "dark_mode": True,
     "pending_prompt": None,
+    "threads": lambda: [],
 }
 for key, value in DEFAULTS.items():
     if key not in st.session_state:
@@ -25,6 +26,28 @@ def reset_chat():
     st.session_state["message_history"] = []
     st.session_state["thread_id"] = str(uuid.uuid4())
     st.session_state["pending_prompt"] = None
+
+
+def load_thread(thread_id):
+    st.session_state["thread_id"] = thread_id
+    st.session_state["pending_prompt"] = None
+
+    state = chatbot.get_state({"configurable": {"thread_id": thread_id}})
+    messages = (state.values or {}).get("messages", []) if state else []
+
+    loaded = []
+    for m in messages:
+        if m.type not in ("human", "ai"):
+            continue
+        text = extract_text(m.content).strip()
+        if not text:
+            continue
+        entry = {"role": "user" if m.type == "human" else "assistant", "content": text}
+        if m.additional_kwargs.get("error"):
+            entry["error"] = True
+        loaded.append(entry)
+
+    st.session_state["message_history"] = loaded
 
 
 def history_as_markdown():
@@ -58,17 +81,20 @@ with st.sidebar:
     st.toggle("🌙  Dark mode", key="dark_mode")
 
     history = st.session_state["message_history"]
-    turns = sum(1 for m in history if m["role"] == "user")
+    current_id = st.session_state["thread_id"]
 
-    st.markdown(
-        f"""
-<div class="side-card">
-<div class="side-title">This chat</div>
-<div class="side-item">{turns} question{'s' if turns != 1 else ''} asked</div>
-</div>
-""",
-        unsafe_allow_html=True,
-    )
+    st.markdown('<div class="side-title conv-title">My Conversations</div>', unsafe_allow_html=True)
+
+    if not st.session_state["threads"]:
+        st.caption("No conversations yet")
+
+    for tid in st.session_state["threads"]:
+        active = tid == current_id
+        key = f"thread_active_{tid}" if active else f"thread_{tid}"
+        if st.button(tid, key=key, use_container_width=True):
+            if not active:
+                load_thread(tid)
+                st.rerun()
 
     if history:
         st.download_button(
@@ -346,6 +372,25 @@ button:focus-visible, a:focus-visible {
 }
 [data-testid="stChatInput"] button:hover { filter: brightness(1.12); }
 
+.conv-title { margin: 20px 0 8px 2px; }
+
+[data-testid="stSidebar"] [class*="st-key-thread_"] .stButton > button {
+    background: transparent !important; color: var(--text) !important;
+    border: 1px solid transparent !important; border-radius: 12px !important;
+    padding: 8px 10px !important; font-size: 13.5px !important; height: auto !important; font-weight: 500 !important;
+    justify-content: flex-start !important; text-align: left !important;
+}
+[data-testid="stSidebar"] [class*="st-key-thread_"] .stButton > button p {
+    white-space: normal; overflow-wrap: anywhere; text-align: left; width: 100%; line-height: 1.5;
+}
+[data-testid="stSidebar"] [class*="st-key-thread_"] .stButton > button:hover {
+    background: var(--surface-strong) !important; border-color: var(--border) !important;
+    color: var(--text) !important; transform: none; filter: none;
+}
+[data-testid="stSidebar"] [class*="st-key-thread_active_"] .stButton > button {
+    background: var(--surface-strong) !important; border-color: var(--accent) !important;
+}
+
 hr { border-color: var(--border) !important; }
 ::-webkit-scrollbar { width: 8px; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 10px; }
@@ -463,6 +508,9 @@ if history and history[-1].get("error"):
         st.rerun()
 
 if user_input:
+    if st.session_state["thread_id"] not in st.session_state["threads"]:
+        st.session_state["threads"].insert(0, st.session_state["thread_id"])
+
     history.append({"role": "user", "content": user_input})
     render_message("user", user_input, extra_class="new")
 

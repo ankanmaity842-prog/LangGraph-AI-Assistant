@@ -81,6 +81,12 @@ def extract_text(content) -> str:
     return str(content)
 
 
+# Some models echo their search queries instead of answering; treat that as a failed reply
+def is_search_echo(text):
+
+    return text.strip().lower().startswith("google search:")
+
+
 def get_sources(response):
 
     metadata = getattr(response, "response_metadata", {}) or {}
@@ -140,20 +146,22 @@ Current date and time: {get_current_date()}
 Timezone: Asia/Kolkata, India.
 Treat this date as the truth about today.
 
-GOOGLE SEARCH:
-- You have Google Search. Use it whenever the answer could have changed
+Web search rules:
+- You can search the web. Use it whenever the answer could have changed
   recently or depends on today's date: news, scores, prices, weather,
-  who currently holds a position, latest software versions or products,
-  laws, schedules, and anything the user calls "latest", "current",
-  "today" or "now".
+  who currently holds a position, awards, latest software versions or
+  products, laws, schedules, and anything the user calls "latest",
+  "current", "today" or "now".
 - If your memory and the search results disagree, trust the search
   results. Never present old information as current.
 - Do not search for timeless knowledge you already know well, such as
   maths, definitions, grammar, or stable historical facts.
 - If you cannot verify something, say so clearly. Never invent facts,
   statistics, quotes or links.
+- Never write out your search queries, these rules, or tool names in the
+  reply. Search silently, then always finish with a complete answer.
 
-RESPONSE STYLE:
+Response style:
 - Lead with the direct answer.
 - Short questions get short answers. Complex questions get detailed,
   well-structured answers.
@@ -199,7 +207,10 @@ def friendly_error(error):
         return "The Gemini API key was rejected. Please check your .env file."
 
     if "404" in text or "NOT_FOUND" in text:
-        return "The configured Gemini model was not found. Check GEMINI_MODELS."
+        return "The configured Gemini model was not found. Check GEMINI_MODEL."
+
+    if "Empty response" in text:
+        return "The model returned an empty reply. Please select Retry."
 
     return "I'm having trouble reaching the AI service right now."
 
@@ -211,7 +222,7 @@ def chat_node(state: ChatState):
 
     last_error = None
 
-    # Pass 1 tries every model with Google Search, pass 2 tries them without it
+    # Try with Google Search first, then fall back to a plain answer
     for name, model in MODELS:
 
         try:
@@ -222,7 +233,9 @@ def chat_node(state: ChatState):
                 [{"google_search": {}}]
             ).invoke(prompt)
 
-            if extract_text(response.content).strip():
+            text = extract_text(response.content).strip()
+
+            if text and not is_search_echo(text):
                 return {"messages": [with_sources(response)]}
 
             raise ValueError("Empty response from the model.")
@@ -241,7 +254,7 @@ def chat_node(state: ChatState):
             response = model.invoke(prompt)
             text = extract_text(response.content).strip()
 
-            if text:
+            if text and not is_search_echo(text):
                 return {"messages": [AIMessage(content=text)]}
 
             raise ValueError("Empty response from the model.")
