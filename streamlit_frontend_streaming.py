@@ -1,3 +1,4 @@
+import re
 import time
 import uuid
 import markdown
@@ -7,7 +8,9 @@ from langgraph_backend import chatbot, extract_text
 from langchain_core.messages import HumanMessage, AIMessageChunk
 
 st.set_page_config(page_title="LangAI Assistant", page_icon="✨", layout="wide")
-STREAM_DELAY = 0.05
+
+STREAM_DELAY = 0.05  # seconds per word; raise for slower, lower for faster
+
 
 DEFAULTS = {
     "message_history": [],
@@ -519,15 +522,15 @@ if user_input:
 
     streamed_text = ""
     failed = False
-    last_paint = 0.0
 
     try:
         for piece in token_stream(user_input, CONFIG):
-            streamed_text += piece
-            now = time.monotonic()
-            if now - last_paint > 0.05:  # repaint ~20x/second, not once per token
+            for word in re.split(r"(\s+)", piece):
+                if not word:
+                    continue
+                streamed_text += word
                 render_message("assistant", streamed_text + " ▌", container=placeholder)
-                last_paint = now
+                time.sleep(STREAM_DELAY)
     except Exception as error:
         print("Streaming error:", error)
         failed = True
